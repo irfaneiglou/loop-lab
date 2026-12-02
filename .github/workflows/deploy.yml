@@ -1,0 +1,37 @@
+name: Deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+      - name: Deploy to staging (placeholder)
+        run: echo "Deploy to staging goes here"
+      - name: Smoke check
+        run: |
+          node -e 'const { total } = require("./src/cart"); require("node:assert").strictEqual(total([{ price: 10, qty: 1 }]), 10)'
+
+  production:
+    needs: staging
+    runs-on: ubuntu-latest
+    # The approval gate exists only if the "production" environment has a required reviewer.
+    environment: production
+    steps:
+      - name: Deploy to production (placeholder)
+        run: echo "Deploy to production goes here"
