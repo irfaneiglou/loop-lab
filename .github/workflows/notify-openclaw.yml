@@ -1,0 +1,32 @@
+name: Notify OpenClaw fixer
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: github.event.label.name == 'agent-fix' && vars.AGENT_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call fixer webhook
+        env:
+          HOOK_URL: ${{ secrets.OPENCLAW_HOOK_URL }}
+          HOOK_TOKEN: ${{ secrets.OPENCLAW_HOOK_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          # Only the repo name and issue number are sent. Never add issue text here.
+          body=$(jq -n --arg repo "$REPO" --arg n "$ISSUE_NUMBER" '{
+            name: "agent-fix",
+            agentId: "fixer",
+            deliver: false,
+            message: "Fix GitHub issue #\($n) in repo \($repo). Follow your runbook."
+          }')
+          curl -fsS --max-time 30 -o /dev/null -X POST "$HOOK_URL" \
+            -H "Authorization: Bearer $HOOK_TOKEN" \
+            -H "Content-Type: application/json" \
+            -H "Idempotency-Key: $REPO-issue-$ISSUE_NUMBER-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --data "$body"

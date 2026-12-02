@@ -1,0 +1,34 @@
+name: Notify OpenClaw reviewer
+on:
+  pull_request:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      startsWith(github.head_ref, 'agent/') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.AGENT_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call reviewer webhook
+        env:
+          HOOK_URL: ${{ secrets.OPENCLAW_HOOK_URL }}
+          HOOK_TOKEN: ${{ secrets.OPENCLAW_HOOK_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          body=$(jq -n --arg pr "$PR_NUMBER" '{
+            name: "agent-review",
+            agentId: "reviewer",
+            deliver: false,
+            message: "Review PR #\($pr)"
+          }')
+          curl -fsS --max-time 30 -o /dev/null -X POST "$HOOK_URL" \
+            -H "Authorization: Bearer $HOOK_TOKEN" \
+            -H "Content-Type: application/json" \
+            -H "Idempotency-Key: $REPO-review-$PR_NUMBER-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --data "$body"
