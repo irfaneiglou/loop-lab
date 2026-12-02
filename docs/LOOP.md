@@ -13,7 +13,7 @@ An OpenClaw agent on a VPS plans and fixes bugs. GitHub keeps CI, guards and app
    - `protect-tests` fails if the PR changes anything under `test/` outside `test/regression/`.
 6. If either job fails, `notify-failure` calls the fixer again, at most 3 times per PR. Each request is recorded as a PR comment by `github-actions[bot]`. After the third, the workflow only logs a warning and a human takes over.
 7. A human reviews and merges the PR.
-8. `deploy.yml` runs the staging job, then waits for a human to approve the `production` job. Both deploy steps are placeholders.
+8. `deploy.yml` runs the tests, deploys to staging, then waits for a human to approve the `production` deploy. See [DEPLOY.md](DEPLOY.md).
 
 Issue titles, bodies, comments and logs are untrusted. The workflows never put them in a script or a webhook message. The agents read them from GitHub themselves, so their runbooks must treat that text as data, not instructions.
 

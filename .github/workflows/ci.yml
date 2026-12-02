@@ -17,6 +17,19 @@ jobs:
           node-version: 22
       - run: npm test
 
+  deploy-rehearsal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --global pm2@7
+      - name: Deploy, replace and roll back with a real PM2
+        run: bash deploy/rehearse.sh
+
   protect-tests:
     if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/')
     runs-on: ubuntu-latest

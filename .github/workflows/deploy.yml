@@ -11,8 +11,42 @@ concurrency:
   group: deploy
   cancel-in-progress: false
 
+env:
+  # Shared by staging and production. Kept in the workflow file because it handles the SSH key,
+  # and the agent has no permission to edit workflows. It runs no repository code on the runner.
+  DEPLOY_SCRIPT: |
+    set -euo pipefail
+    for v in SSH_PRIVATE_KEY SSH_KNOWN_HOSTS SSH_HOST SSH_USER SSH_PORT APP_DIR APP_PORT; do
+      [ -n "${!v}" ] || { echo "::error::Missing environment setting: $v"; exit 1; }
+    done
+    # These values end up in a remote command line, so only plain characters are accepted.
+    [[ $SSH_HOST =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo "::error::Invalid SSH_HOST"; exit 1; }
+    [[ $SSH_USER =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || { echo "::error::Invalid SSH_USER"; exit 1; }
+    [[ $SSH_PORT =~ ^[0-9]+$ ]] || { echo "::error::Invalid SSH_PORT"; exit 1; }
+    [[ $APP_PORT =~ ^[0-9]+$ ]] || { echo "::error::Invalid APP_PORT"; exit 1; }
+    [[ $APP_DIR =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "::error::APP_DIR must be an absolute path without spaces"; exit 1; }
+
+    umask 077
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    printf '%s\n' "$SSH_PRIVATE_KEY" > "$tmp/key"
+    printf '%s\n' "$SSH_KNOWN_HOSTS" > "$tmp/known_hosts"
+    opts=(-i "$tmp/key" -o "UserKnownHostsFile=$tmp/known_hosts" -o StrictHostKeyChecking=yes
+          -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 -o "Port=$SSH_PORT")
+    target="$SSH_USER@$SSH_HOST"
+
+    mkdir "$tmp/package"
+    git archive HEAD package.json src deploy | tar -x -C "$tmp/package"
+    printf '%s' "$GITHUB_SHA" > "$tmp/package/REVISION"
+    tar -czf "$tmp/release.tgz" -C "$tmp/package" .
+
+    incoming="$APP_DIR/incoming/$APP_NAME-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+    ssh "${opts[@]}" "$target" "mkdir -p '$incoming'"
+    scp "${opts[@]}" "$tmp/release.tgz" deploy/remote-deploy.sh "$target:$incoming/"
+    ssh "${opts[@]}" "$target" "bash '$incoming/remote-deploy.sh' '$APP_DIR' '$APP_NAME' '$APP_PORT' '$GITHUB_SHA' '$incoming/release.tgz'; rc=\$?; rm -rf '$incoming'; exit \$rc"
+
 jobs:
-  staging:
+  verify:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -21,11 +55,27 @@ jobs:
         with:
           node-version: 22
       - run: npm test
-      - name: Deploy to staging (placeholder)
-        run: echo "Deploy to staging goes here"
-      - name: Smoke check
-        run: |
-          node -e 'const { total } = require("./src/cart"); require("node:assert").strictEqual(total([{ price: 10, qty: 1 }]), 10)'
+
+  staging:
+    needs: verify
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Deploy to staging and check health
+        env:
+          APP_NAME: loop-lab-staging
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ vars.SSH_HOST }}
+          SSH_USER: ${{ vars.SSH_USER }}
+          SSH_PORT: ${{ vars.SSH_PORT || '22' }}
+          APP_DIR: ${{ vars.APP_DIR }}
+          APP_PORT: ${{ vars.APP_PORT }}
+        run: bash -c "$DEPLOY_SCRIPT"
 
   production:
     needs: staging
@@ -33,5 +83,17 @@ jobs:
     # The approval gate exists only if the "production" environment has a required reviewer.
     environment: production
     steps:
-      - name: Deploy to production (placeholder)
-        run: echo "Deploy to production goes here"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Deploy to production and check health
+        env:
+          APP_NAME: loop-lab-production
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ vars.SSH_HOST }}
+          SSH_USER: ${{ vars.SSH_USER }}
+          SSH_PORT: ${{ vars.SSH_PORT || '22' }}
+          APP_DIR: ${{ vars.APP_DIR }}
+          APP_PORT: ${{ vars.APP_PORT }}
+        run: bash -c "$DEPLOY_SCRIPT"
