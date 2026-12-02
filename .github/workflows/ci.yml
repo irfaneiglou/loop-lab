@@ -3,6 +3,10 @@ on:
   pull_request:
   push:
     branches: [main]
+
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -12,3 +16,82 @@ jobs:
         with:
           node-version: 22
       - run: npm test
+
+  protect-tests:
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reject changes to existing test areas
+        run: |
+          set -euo pipefail
+          # --no-renames: moving a test out of test/ must show up as a deletion.
+          changed=$(git diff --name-only --no-renames origin/main...HEAD -- test ':(exclude)test/regression')
+          if [ -n "$changed" ]; then
+            echo "::error::Agent PRs may only change tests under test/regression/."
+            # git quotes unusual filenames, so a line cannot start a workflow command.
+            printf '%s\n' "$changed"
+            exit 1
+          fi
+
+  notify-failure:
+    needs: [test, protect-tests]
+    if: >-
+      !cancelled() &&
+      (needs.test.result == 'failure' || needs.protect-tests.result == 'failure') &&
+      github.event_name == 'pull_request' &&
+      startsWith(github.head_ref, 'agent/') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.AGENT_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    # One at a time per PR, so the attempt count cannot be read twice.
+    concurrency:
+      group: notify-failure-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Call fixer webhook (max 3 attempts per PR)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOOK_URL: ${{ secrets.OPENCLAW_HOOK_URL }}
+          HOOK_TOKEN: ${{ secrets.OPENCLAW_HOOK_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MAX_ATTEMPTS: "3"
+        run: |
+          set -euo pipefail
+          marker='<!-- agent-fix-attempt -->'
+
+          # Attempts are counted from marker comments written by this workflow.
+          ids=$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")
+          used=$(printf '%s' "$ids" | grep -c . || true)
+
+          if [ "$used" -ge "$MAX_ATTEMPTS" ]; then
+            echo "::warning::Attempt limit ($MAX_ATTEMPTS) reached for PR #$PR_NUMBER. A human needs to take over."
+            exit 0
+          fi
+          attempt=$((used + 1))
+
+          # Recorded before the call: a failed call still uses up an attempt.
+          gh api "repos/$REPO/issues/$PR_NUMBER/comments" --silent \
+            -f body="$marker
+          CI failed. Requesting fixer attempt $attempt of $MAX_ATTEMPTS."
+
+          run_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID"
+          body=$(jq -n --arg pr "$PR_NUMBER" --arg url "$run_url" '{
+            name: "agent-ci-failure",
+            agentId: "fixer",
+            deliver: false,
+            message: "CI failed on PR #\($pr) (\($url)). Follow runbook step 8."
+          }')
+          curl -fsS --max-time 30 -o /dev/null -X POST "$HOOK_URL" \
+            -H "Authorization: Bearer $HOOK_TOKEN" \
+            -H "Content-Type: application/json" \
+            -H "Idempotency-Key: $REPO-pr-$PR_NUMBER-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --data "$body"
